@@ -51,7 +51,7 @@ $Targets = switch ($Browser) {
 try {
   foreach ($base in $Targets) { Remove-ForceList $base }
 }
-catch [System.UnauthorizedAccessException] {
+catch [System.UnauthorizedAccessException], [System.Security.SecurityException] {
   if ($Elevated) { throw }
   Write-Host '本机对注册表策略蜂巢做了加固（当前用户只读），需要一次管理员授权。'
   Write-Host '即将弹出 UAC 提权窗口，请在弹窗中点「是」……'
