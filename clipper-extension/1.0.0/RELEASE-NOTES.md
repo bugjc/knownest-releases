@@ -6,18 +6,18 @@ Browser web-clipper extension (Chrome / Edge, MV3): clip the full page or just a
 
 ## 安装 / Install
 
-**一键档 / One-click（Windows）**
-1. 下载 `install-clipper.ps1`
-2. 右键 →「使用 PowerShell 运行」（或 `powershell -ExecutionPolicy Bypass -File install-clipper.ps1`）
-3. UAC 弹窗点「是」（策略写机器级注册表 HKLM——用户级策略会被浏览器标记 [BLOCKED] 拒装，机器级是唯一受支持的静默强装通道）
-4. 完全重启浏览器 → 自动安装并持续自动更新
-
-> 一键档由浏览器策略安装：浏览器出现「由贵单位管理」提示属预期现象，扩展在浏览器内不可手动停用；卸载运行 `uninstall-clipper.ps1`。
-
-**手动档 / Manual**
+**手动档 / Manual（个人电脑推荐 / recommended for personal computers）**
 1. 下载并解压 `knownest-web-clipper-1.0.0.zip`
 2. 打开 `chrome://extensions`（Edge 同址）→ 开启「开发人员模式」→「加载已解压的扩展程序」指向解压目录
 3. 升级需手动重新加载
+
+**一键档 / One-click（仅限域管理 / AD 加入机器 · domain-managed machines only）**
+1. 下载 `install-clipper.ps1`
+2. 右键 →「使用 PowerShell 运行」（或 `powershell -ExecutionPolicy Bypass -File install-clipper.ps1`）
+3. UAC 弹窗点「是」（写 HKLM 机器级策略 + 收紧策略键 ACL）
+4. 完全重启浏览器 → 自动安装并持续自动更新
+
+> **个人电脑请注意 / personal computers**: Chrome/Edge 会把非受管设备上的强制安装策略标记 [BLOCKED] 拒绝执行（厂商安全设计：非域加入机器只允许商店扩展强装，Edge 官方文档明文）——个人电脑请走手动档。一键档在域管理机器上可用：浏览器出现「由贵单位管理」提示属预期，卸载运行 `uninstall-clipper.ps1`。
 
 ## 配对 / Pairing
 

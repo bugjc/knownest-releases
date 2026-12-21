@@ -67,6 +67,9 @@ if (-not $Elevated -and -not (Test-IsAdmin)) {
   Write-Host '即将弹出 UAC 提权窗口，请在弹窗中点「是」……'
   $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Browser', $Browser, '-UpdateUrl', $UpdateUrl, '-Elevated')
   $proc = Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait -PassThru
+  # 提权子进程输出不可见——回读其转录日志保持可观测
+  $log = Join-Path $env:TEMP 'clipper-install-elevated.log'
+  if (Test-Path $log) { Get-Content $log | ForEach-Object { Write-Host "  [elevated] $_" } }
   if ($proc.ExitCode -ne 0) {
     Write-Host '提权未完成或失败。可改用手动安装档：官网下载 zip → chrome://extensions 开发者模式加载（见下载页教程）。'
     exit 1
@@ -75,6 +78,9 @@ if (-not $Elevated -and -not (Test-IsAdmin)) {
 }
 
 if (-not (Test-IsAdmin)) { Write-Host '错误：-Elevated 运行但仍无管理员权限，检查环境。'; exit 1 }
+
+# 提权子进程全程转录（黑盒→可观测）
+Start-Transcript -Path (Join-Path $env:TEMP 'clipper-install-elevated.log') -Force | Out-Null
 
 $MachineTargets = switch ($Browser) {
   'chrome' { , 'HKLM:\SOFTWARE\Policies\Google\Chrome' }
@@ -93,27 +99,39 @@ foreach ($base in $UserTargets) { Remove-LegacyHkcu $base }
 # 策略完整性加固：Chromium 校验敏感策略键「非管理主体不可写」，继承的宽松 ACE
 # （Authenticated Users 可写）会让策略值被标记 [BLOCKED] 拒装——收紧浏览器策略
 # 子树 ACL（只动本键子树，不动整个 Policies 树）：非管理主体降为只读。
-function Harden-PolicyKey([string]$path) {
-  if (-not (Test-Path $path)) { return }
-  $acl = Get-Acl $path
-  $acl.SetAccessRuleProtection($true, $true) # 断继承并转显式（保住 SYSTEM/Administrators 等）
-  $writeLike = [System.Security.AccessControl.RegistryRights]::WriteKey -bor [System.Security.AccessControl.RegistryRights]::CreateSubkey -bor [System.Security.AccessControl.RegistryRights]::Delete -bor [System.Security.AccessControl.RegistryRights]::ChangePermissions -bor [System.Security.AccessControl.RegistryRights]::TakeOwnership
-  foreach ($rule in @($acl.Access)) {
-    $idn = $rule.IdentityReference.ToString()
-    if ($rule.AccessControlType -ne 'Allow') { continue }
-    if ($idn -match 'SYSTEM|Administrators|TrustedInstaller') { continue }
-    if (($rule.RegistryRights -band $writeLike) -ne 0) {
-      $acl.RemoveAccessRuleSpecific($rule) | Out-Null
+try {
+  function Harden-PolicyKey([string]$path) {
+    if (-not (Test-Path $path)) { return }
+    # 整表重建 DACL（SID 构造零名字翻译——逐条手术会撞 capability SID 的
+    # 「未能转换部分或所有标识引用」，转录实证）。保留：SYSTEM/Admins 全控、
+    # 认证用户只读、ALL APPLICATION PACKAGES 只读；其余（含受限 capability SID）放弃。
+    $sidSystem = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $sidAdmins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $sidAuthUsers = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-11')
+    $sidApps = New-Object System.Security.Principal.SecurityIdentifier('S-1-15-2-1')
+    $newAcl = New-Object System.Security.AccessControl.RegistrySecurity
+    foreach ($sid in @($sidSystem, $sidAdmins)) {
+      [void]$newAcl.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($sid, 'FullControl', 'ContainerInherit', 'None', 'Allow')))
     }
+    foreach ($sid in @($sidAuthUsers, $sidApps)) {
+      [void]$newAcl.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($sid, 'ReadKey', 'ContainerInherit', 'None', 'Allow')))
+    }
+    $newAcl.SetAccessRuleProtection($true, $false) # 独立 ACL，不再继承宽松父链
+    Set-Acl -Path $path -AclObject $newAcl
+    # 子键（ExtensionInstallForcelist 等）沿用独立 ACL，不再继承父链宽松 ACE
+    Get-ChildItem -Path $path -Recurse 2>$null | ForEach-Object { Set-Acl -Path $_.PSPath -AclObject $newAcl }
+    Write-Host "[$path] 策略键 ACL 已整表重建（SYSTEM/Admins 全控·其余只读·断继承）"
   }
-  $readRule = New-Object System.Security.AccessControl.RegistryAccessRule('NT AUTHORITY\Authenticated Users', 'ReadKey', 'ContainerInherit', 'None', 'Allow')
-  $acl.AddAccessRule($readRule)
-  Set-Acl -Path $path -AclObject $acl
-  Write-Host "[$path] 策略键 ACL 已加固（非管理主体只读）"
+
+  foreach ($base in $MachineTargets) { Harden-PolicyKey $base }
+}
+catch {
+  Write-Host "加固失败: $($_.Exception.GetType().Name): $($_.Exception.Message)"
+  Stop-Transcript | Out-Null
+  exit 2
 }
 
-foreach ($base in $MachineTargets) { Harden-PolicyKey $base }
-
+Stop-Transcript | Out-Null
 Write-Host ''
 Write-Host '完成。请完全退出并重新打开浏览器以加载扩展（策略变更在重启后生效）。'
 Write-Host '预期现象：浏览器出现「由贵单位管理」提示；卸载请运行 uninstall-clipper.ps1。'
