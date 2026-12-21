@@ -90,6 +90,30 @@ $UserTargets = switch ($Browser) {
 foreach ($base in $MachineTargets) { Write-ForceList $base $Entry }
 foreach ($base in $UserTargets) { Remove-LegacyHkcu $base }
 
+# 策略完整性加固：Chromium 校验敏感策略键「非管理主体不可写」，继承的宽松 ACE
+# （Authenticated Users 可写）会让策略值被标记 [BLOCKED] 拒装——收紧浏览器策略
+# 子树 ACL（只动本键子树，不动整个 Policies 树）：非管理主体降为只读。
+function Harden-PolicyKey([string]$path) {
+  if (-not (Test-Path $path)) { return }
+  $acl = Get-Acl $path
+  $acl.SetAccessRuleProtection($true, $true) # 断继承并转显式（保住 SYSTEM/Administrators 等）
+  $writeLike = [System.Security.AccessControl.RegistryRights]::WriteKey -bor [System.Security.AccessControl.RegistryRights]::CreateSubkey -bor [System.Security.AccessControl.RegistryRights]::Delete -bor [System.Security.AccessControl.RegistryRights]::ChangePermissions -bor [System.Security.AccessControl.RegistryRights]::TakeOwnership
+  foreach ($rule in @($acl.Access)) {
+    $idn = $rule.IdentityReference.ToString()
+    if ($rule.AccessControlType -ne 'Allow') { continue }
+    if ($idn -match 'SYSTEM|Administrators|TrustedInstaller') { continue }
+    if (($rule.RegistryRights -band $writeLike) -ne 0) {
+      $acl.RemoveAccessRuleSpecific($rule) | Out-Null
+    }
+  }
+  $readRule = New-Object System.Security.AccessControl.RegistryAccessRule('NT AUTHORITY\Authenticated Users', 'ReadKey', 'ContainerInherit', 'None', 'Allow')
+  $acl.AddAccessRule($readRule)
+  Set-Acl -Path $path -AclObject $acl
+  Write-Host "[$path] 策略键 ACL 已加固（非管理主体只读）"
+}
+
+foreach ($base in $MachineTargets) { Harden-PolicyKey $base }
+
 Write-Host ''
 Write-Host '完成。请完全退出并重新打开浏览器以加载扩展（策略变更在重启后生效）。'
 Write-Host '预期现象：浏览器出现「由贵单位管理」提示；卸载请运行 uninstall-clipper.ps1。'
