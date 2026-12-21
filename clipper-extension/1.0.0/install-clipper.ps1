@@ -1,11 +1,14 @@
 ﻿# ============================================================
-# Knownest Web Clipper 一键安装（HKCU 策略路径，通常无需管理员）
-# 机制：写入 ExtensionInstallForcelist 策略，浏览器自动从 updates.xml
+# Knownest Web Clipper 一键安装（HKLM 机器级策略）
+# 机制：写 HKLM ExtensionInstallForcelist，浏览器自动从 updates.xml
 #       拉取 CRX 静默安装并持续自动更新。代价：浏览器显示「由贵单位管理」
 #       徽章且扩展在浏览器内不可停用；卸载请运行 uninstall-clipper.ps1。
+# 为何必须管理员：Chromium/Edge 的第三方策略缓解会把「用户级（HKCU）」
+#       强装策略标记 [BLOCKED] 拒绝安装（浏览器安全设计），机器级（HKLM）
+#       是唯一受支持的静默强装通道——UAC 一次授权是机制固有成本。
 # 用法：powershell -ExecutionPolicy Bypass -File install-clipper.ps1 [-Browser chrome|edge|both]
-#       若系统对策略蜂巢加固（实测某些机器 HKCU\Software\Policies 用户只读），
-#       本脚本会引导一次 UAC 提权重写（同用户提权后写的仍是同一个 HKCU）。
+#       非管理员运行会自动弹 UAC 提权重跑（提权后写的是机器级 HKLM）。
+# 顺带清理：旧版本（v1.0.0 初版）写入的 HKCU 残留条目一并移除。
 # ============================================================
 param(
   [ValidateSet('chrome', 'edge', 'both')]
@@ -14,14 +17,16 @@ param(
   [switch]$Elevated
 )
 
-$ErrorActionPreference = 'Stop'
 $ExtId = 'bbmhpdjeodgebananckocamcbodiddfh'
 $Entry = "$ExtId;$UpdateUrl"
+
+function Test-IsAdmin {
+  ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
 
 function Write-ForceList([string]$base, [string]$entry) {
   $keyPath = "$base\ExtensionInstallForcelist"
   if (-not (Test-Path $keyPath)) { New-Item -Path $keyPath -Force | Out-Null }
-
   # 安全合并：只追加/刷新本扩展条目，绝不触碰既有其他策略条目
   $already = $false
   $maxIndex = 0
@@ -45,27 +50,45 @@ function Write-ForceList([string]$base, [string]$entry) {
   }
 }
 
-$Targets = switch ($Browser) {
+function Remove-LegacyHkcu([string]$base) {
+  # 清理初版误写 HKCU 的残留（被浏览器 [BLOCKED] 标记的无效条目）
+  $keyPath = "$base\ExtensionInstallForcelist"
+  if (-not (Test-Path $keyPath)) { return }
+  foreach ($p in (Get-ItemProperty -Path $keyPath).PSObject.Properties) {
+    if ($p.Name -match '^\d+$' -and $p.Value -like "$ExtId;*") {
+      Remove-ItemProperty -Path $keyPath -Name $p.Name
+      Write-Host "[$base] 已清理 HKCU 残留条目 $($p.Name)"
+    }
+  }
+}
+
+if (-not $Elevated -and -not (Test-IsAdmin)) {
+  Write-Host '需要一次管理员授权（机器级策略写 HKLM——用户级策略会被浏览器标记 [BLOCKED] 拒装）。'
+  Write-Host '即将弹出 UAC 提权窗口，请在弹窗中点「是」……'
+  $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Browser', $Browser, '-UpdateUrl', $UpdateUrl, '-Elevated')
+  $proc = Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait -PassThru
+  if ($proc.ExitCode -ne 0) {
+    Write-Host '提权未完成或失败。可改用手动安装档：官网下载 zip → chrome://extensions 开发者模式加载（见下载页教程）。'
+    exit 1
+  }
+  exit 0
+}
+
+if (-not (Test-IsAdmin)) { Write-Host '错误：-Elevated 运行但仍无管理员权限，检查环境。'; exit 1 }
+
+$MachineTargets = switch ($Browser) {
+  'chrome' { , 'HKLM:\SOFTWARE\Policies\Google\Chrome' }
+  'edge' { , 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' }
+  default { 'HKLM:\SOFTWARE\Policies\Google\Chrome', 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' }
+}
+$UserTargets = switch ($Browser) {
   'chrome' { , 'HKCU:\Software\Policies\Google\Chrome' }
   'edge' { , 'HKCU:\Software\Policies\Microsoft\Edge' }
   default { 'HKCU:\Software\Policies\Google\Chrome', 'HKCU:\Software\Policies\Microsoft\Edge' }
 }
 
-try {
-  foreach ($base in $Targets) { Write-ForceList $base $Entry }
-}
-catch [System.UnauthorizedAccessException], [System.Security.SecurityException] {
-  if ($Elevated) { throw }
-  Write-Host '本机对注册表策略蜂巢做了加固（当前用户只读），需要一次管理员授权。'
-  Write-Host '即将弹出 UAC 提权窗口，请在弹窗中点「是」……'
-  $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Browser', $Browser, '-UpdateUrl', $UpdateUrl, '-Elevated')
-  $proc = Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait -PassThru
-  if ($proc.ExitCode -ne 0) {
-    Write-Host '提权后仍失败。可改用手动安装档：官网下载 zip → chrome://extensions 开发者模式加载（见下载页教程）。'
-    exit 1
-  }
-  exit 0
-}
+foreach ($base in $MachineTargets) { Write-ForceList $base $Entry }
+foreach ($base in $UserTargets) { Remove-LegacyHkcu $base }
 
 Write-Host ''
 Write-Host '完成。请完全退出并重新打开浏览器以加载扩展（策略变更在重启后生效）。'

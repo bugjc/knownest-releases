@@ -9,8 +9,8 @@ Browser web-clipper extension (Chrome / Edge, MV3): clip the full page or just a
 **一键档 / One-click（Windows）**
 1. 下载 `install-clipper.ps1`
 2. 右键 →「使用 PowerShell 运行」（或 `powershell -ExecutionPolicy Bypass -File install-clipper.ps1`）
-3. 完全重启浏览器 → 自动安装并持续自动更新
-4. 部分机器对策略注册表做了加固，弹出 UAC 提权窗口时点「是」即可
+3. UAC 弹窗点「是」（策略写机器级注册表 HKLM——用户级策略会被浏览器标记 [BLOCKED] 拒装，机器级是唯一受支持的静默强装通道）
+4. 完全重启浏览器 → 自动安装并持续自动更新
 
 > 一键档由浏览器策略安装：浏览器出现「由贵单位管理」提示属预期现象，扩展在浏览器内不可手动停用；卸载运行 `uninstall-clipper.ps1`。
 
